@@ -26,7 +26,7 @@ jobs:
     timeout-minutes: 20
     services:
       postgres:
-        image: postgres:18-alpine
+        image: postgres:19-alpine
         env:
           POSTGRES_USER: tas_ci
           POSTGRES_PASSWORD: tas_ci
@@ -79,7 +79,7 @@ jobs:
           timezone = "Europe/Berlin"
           TOML
 
-      - name: Test backend including website persistence
+      - name: Test backend including website and order persistence
         env:
           TAS_TEST_CONFIG: ${{ runner.temp }}/tas-ci.toml
         run: |

@@ -33,7 +33,7 @@ Use the other laptop's reachable LAN address for `fusionauth_url`, not `localhos
 
 ## Run
 
-With PostgreSQL running and `[database]` configured:
+Use Go 1.27.5 and Node.js 26 to match the build environment. With PostgreSQL running and `[database]` configured, run the following from the repository root.
 
 ```sh
 cd frontend
@@ -45,13 +45,15 @@ go run ./backend
 
 Open `http://localhost:2005`. Unauthenticated visitors are sent to `/#/login`; the sign-in button opens FusionAuth's hosted login page. Successful sign-in returns to the requested page.
 
-For frontend hot reload, set `frontend_url = "http://localhost:5173/#/"`, start the backend, and run `npm run dev` from `frontend`. Open `http://localhost:5173`. Vite proxies `/api` and `/auth` to port 2005; the FusionAuth callback remains `http://localhost:2005/auth/callback`. Use `localhost` consistently, because cookies are shared between these localhost ports. The callback and frontend must share their hostname and scheme.
+For frontend hot reload, set `frontend_url = "http://localhost:5173/#/"`, start the backend, and run `npm run dev` from `frontend`. Open `http://localhost:5173`. Vite proxies `/api`, `/auth` and `/website` to port 2005; the FusionAuth callback remains `http://localhost:2005/auth/callback`. Use `localhost` consistently, because cookies are shared between these localhost ports. The callback and frontend must share their hostname and scheme.
 
 For Docker, follow the configuration and startup steps below. For a native Go process, change the example's database host from `postgres` to your PostgreSQL host (usually `localhost`).
 
 ## Docker Compose
 
 Compose is a deployment template that pulls `ghcr.io/technulgy-lgnu/tas:latest`, built and published by the GitHub workflow. It has no local build configuration. The image contains the Go backend and built Vue frontend. All TAS configuration comes from an external TOML file mounted **read-only** at `/app/config.toml`.
+
+**Existing PostgreSQL 18 deployments** should set `POSTGRES_MAJOR=18` in `.env` before starting the updated Compose file. New installs default to PostgreSQL 19. Changing the image tag alone cannot upgrade a database. Back up the database, then follow the [PostgreSQL upgrade guide](https://www.postgresql.org/docs/19/upgrading.html) to restore into a fresh 19 cluster or use `pg_upgrade`. Keep the old volume until you have verified the migration.
 
 First publish an image by manually running **Verify and build TAS** in GitHub Actions. On the deployment host, you only need `docker-compose.yml`, `.env` (from `.env.example`) and your TOML config; no source checkout, Dockerfile, Go or Node installation is needed.
 
@@ -81,11 +83,11 @@ docker compose up -d --no-deps --force-recreate --wait tas
 
 The container runs as a non-root user with a read-only filesystem. Its health check uses `/healthcheck`; PostgreSQL must be healthy before TAS starts. Startup runs the image-library, website-content and orders database migrations. Uploaded image files stay in Cloudflare; the named PostgreSQL volume holds image metadata, website content and order data. PostgreSQL is not published on a host port. Contact delivery needs outbound access to the configured SMTP host/port and stays disabled while the SMTP password is empty.
 
-The PostgreSQL 18 volume is mounted at `/var/lib/postgresql`, matching the [official image layout](https://hub.docker.com/_/postgres). If you already used the previous `/var/lib/postgresql/data` mount, back up the running database and inspect its actual data volume before switching: existing data is not automatically relocated into `18/docker`. Do not remove an existing data volume to resolve a layout mismatch. Changing `POSTGRES_PASSWORD` in `.env` does not change the password in an already initialized database; update that database user's password and the TOML together.
+The PostgreSQL volume is mounted at `/var/lib/postgresql`, matching the [official image layout](https://hub.docker.com/_/postgres). If you already used the previous `/var/lib/postgresql/data` mount, back up the running database and inspect its actual data volume before switching: existing data is not automatically relocated into `<major>/docker`. Do not remove an existing data volume to resolve a layout mismatch. Changing `POSTGRES_PASSWORD` in `.env` does not change the password in an already initialized database; update that database user's password and the TOML together.
 
 ## GitHub Actions
 
-The **Verify and build TAS** workflow runs on branch pushes, pull requests and manual dispatch. It lints/type-checks/builds the frontend, runs `go vet` and the backend race tests, and uses a disposable PostgreSQL 18 service for website and orders integration tests. Tests use fake FusionAuth, Cloudflare and SMTP providers; no deployment secrets are needed. It also validates Compose/TOML and builds the amd64 Docker image.
+The **Verify and build TAS** workflow runs on branch pushes, pull requests and manual dispatch. It lints/type-checks/builds the frontend, runs `go vet` and the backend race tests, and uses a disposable PostgreSQL 19 service for website and orders integration tests. Tests use fake FusionAuth, Cloudflare and SMTP providers; no deployment secrets are needed. It also validates Compose/TOML and builds the amd64 Docker image.
 
 To publish, run the workflow manually and choose `image_tag` (default `latest`). After verification succeeds, it builds **linux/amd64** and **linux/arm64** and pushes `ghcr.io/<owner>/<repository>:<image_tag>` plus the full commit SHA tag using `GITHUB_TOKEN`. Automatic push/PR runs do not publish images. Manual publication does not deploy or restart TAS.
 
@@ -174,8 +176,10 @@ This testing setup uses a bounded, in-memory session store for one TAS process. 
 ## Verification
 
 ```sh
-go test -race ./backend/...
+go vet ./backend/...
+go test -race -count=1 ./backend/...
 cd frontend
+npm test
 npm run build
 npx eslint .
 npx oxlint .

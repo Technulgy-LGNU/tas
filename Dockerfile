@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # Build tools run natively; the Go binary targets the requested image platform.
-FROM --platform=$BUILDPLATFORM golang:1.27.1-alpine AS builder-go
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine AS builder-go
 
 WORKDIR /app
 
@@ -18,7 +18,7 @@ RUN test -n "$TARGETOS" && test -n "$TARGETARCH" \
        go build -trimpath -ldflags="-s -w" -o /out/tas-server ./backend
 
 # Build the Node.js application
-FROM --platform=$BUILDPLATFORM node:26.9-alpine AS builder-node
+FROM --platform=$BUILDPLATFORM node:26.15.1-alpine AS builder-node
 
 WORKDIR /app
 

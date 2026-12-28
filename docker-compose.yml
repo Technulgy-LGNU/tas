@@ -23,7 +23,7 @@ services:
         condition: service_healthy
 
   postgres:
-    image: postgres:18-alpine
+    image: postgres:${POSTGRES_MAJOR:-19}-alpine
     restart: unless-stopped
     environment:
       # Match [database] in the mounted TOML. These initialize a NEW database only.
@@ -31,7 +31,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env to match the TOML database password}
       POSTGRES_DB: technulgy_tas_db
     volumes:
-      # PostgreSQL 18 stores its cluster below /var/lib/postgresql/18/docker.
+      # PostgreSQL 18+ stores each cluster under /var/lib/postgresql/<major>/docker.
       - tas-postgres-data:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
