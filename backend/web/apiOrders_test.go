@@ -369,3 +369,114 @@ func TestOrderRequestResolution(t *testing.T) {
 	user.Roles = []string{"order_admin"}
 	action(orderCommand{Action: "close"}, 200)
 }
+
+func TestOrderImport(t *testing.T) {
+	a, app, user := orderFixture(t)
+	const lists = "/api/v1/orders/lists"
+	create := func(name string) database.OrderList {
+		t.Helper()
+		status, body := siteReq(t, app, "POST", lists, fiber.Map{"name": name})
+		if status != 201 {
+			t.Fatalf("create: %d %v", status, body)
+		}
+		return decodeOrder(t, body)
+	}
+	dst, src := create("Next season"), create("Last season")
+	act := func(l *database.OrderList, cmd orderCommand, want int) {
+		t.Helper()
+		cmd.Version = l.Version
+		status, body := siteReq(t, app, "POST", lists+"/"+l.ID+"/actions", cmd)
+		if status != want {
+			t.Fatalf("%s: got %d want %d: %v", cmd.Action, status, want, body)
+		}
+		if status == 200 {
+			*l = decodeOrder(t, body)
+			if l.Version != cmd.Version+1 {
+				t.Fatal("expected one version increment")
+			}
+		}
+	}
+
+	act(&dst, orderCommand{Action: "add_category", Name: "MOTORS"}, 200)
+	act(&src, orderCommand{Action: "add_category", Name: "Motors"}, 200)
+	act(&src, orderCommand{Action: "add_category", Name: "Sensors"}, 200)
+	motors := src.Content.Categories[0].ID
+	part := database.OrderPartFields{Name: "Motor", Amount: 4, Shop: "Shop", Link: "https://example.org/motor", UnitPriceCents: 123, CategoryID: motors}
+	act(&src, orderCommand{Action: "request_part", Part: part}, 200)
+	act(&src, orderCommand{Action: "accept_request", TargetID: src.Content.Requests[0].ID, Part: part}, 200)
+	act(&src, orderCommand{Action: "add_part", Part: database.OrderPartFields{Name: "Sensor", Amount: 1, Shop: "Shop", CategoryID: src.Content.Categories[1].ID}}, 200)
+	act(&src, orderCommand{Action: "add_part", Part: database.OrderPartFields{Name: "Cable", Amount: 2, Shop: "Shop"}}, 200)
+	act(&src, orderCommand{Action: "close"}, 200)
+	act(&src, orderCommand{Action: "set_ordered", TargetID: src.Content.Parts[0].ID, Ordered: true}, 200)
+
+	cmd := orderCommand{Action: "import_parts", SourceListID: src.ID, SourceVersion: src.Version}
+	act(&dst, orderCommand{Action: "import_parts", SourceListID: dst.ID, SourceVersion: dst.Version}, 400)
+	act(&dst, orderCommand{Action: "import_parts", SourceListID: src.ID, SourceVersion: src.Version - 1}, 409)
+	missing := uuid.NewString()
+	cmd.SourceCategoryID = &missing
+	act(&dst, cmd, 400)
+	cmd.SourceCategoryID = &motors
+	user.Roles = []string{"order_request"}
+	act(&dst, cmd, 403)
+	user.ID, user.Username, user.Roles = "editor", "Editor", []string{"editor"}
+	act(&dst, cmd, 200)
+	if len(dst.Content.Parts) != 1 || len(dst.Content.Categories) != 1 || len(dst.Content.Requests) != 0 {
+		t.Fatal("category import copied unrelated content")
+	}
+	copied := dst.Content.Parts[0]
+	part.CategoryID = dst.Content.Categories[0].ID
+	if copied.OrderPartFields != part || copied.ID == src.Content.Parts[0].ID ||
+		copied.RequestID != "" || copied.OrderedAt != nil || copied.OrderedBy != "" ||
+		copied.CreatedBy != user.ID || copied.CreatedByName != user.Username {
+		t.Fatalf("wrong copied fields or metadata: %+v", copied)
+	}
+
+	cmd.SourceCategoryID = nil
+	act(&dst, cmd, 403) // Would create Sensors.
+	uncategorized := ""
+	cmd.SourceCategoryID = &uncategorized
+	act(&dst, cmd, 200)
+	if len(dst.Content.Parts) != 2 || dst.Content.Parts[1].Name != "Cable" {
+		t.Fatal("uncategorized selection imported the wrong lines")
+	}
+	user.Roles = []string{"order_admin"}
+	act(&dst, orderCommand{Action: "close"}, 200)
+	user.Roles = []string{"editor"}
+	act(&dst, cmd, 403)
+	user.Roles = []string{"order_admin"}
+	cmd.SourceCategoryID = nil
+	act(&dst, cmd, 200)
+	c := dst.Content
+	if len(c.Parts) != 5 || len(c.Categories) != 2 || len(c.Requests) != 0 {
+		t.Fatalf("unexpected whole-list import: %+v", c)
+	}
+	if c.Parts[0].ID != copied.ID || c.Parts[2].ID == copied.ID || c.Parts[2].CategoryID != part.CategoryID {
+		t.Fatal("expected a separate copy in the existing category")
+	}
+	if c.Parts[3].CategoryID != c.Categories[1].ID || c.Categories[1].ID == src.Content.Categories[1].ID || c.Parts[4].CategoryID != "" {
+		t.Fatal("new and uncategorized parts were mapped incorrectly")
+	}
+	status, body := siteReq(t, app, "GET", lists+"/"+src.ID, nil)
+	original := decodeOrder(t, body)
+	if status != 200 || original.Version != src.Version || original.Content.Parts[0].OrderedAt == nil || len(original.Content.Requests) != 1 {
+		t.Fatal("source changed")
+	}
+
+	// Reach the limit in the middle of an import. Neither the first part nor
+	// the newly created category should survive.
+	dst.Content.Categories = dst.Content.Categories[:1]
+	dst.Content.Parts = make([]database.OrderPart, 999)
+	for i := range dst.Content.Parts {
+		dst.Content.Parts[i] = copied
+		dst.Content.Parts[i].ID = uuid.NewString()
+	}
+	if err := a.DB.Save(&dst).Error; err != nil {
+		t.Fatal(err)
+	}
+	act(&dst, cmd, 400)
+	_, body = siteReq(t, app, "GET", lists+"/"+dst.ID, nil)
+	after := decodeOrder(t, body)
+	if after.Version != dst.Version || len(after.Content.Parts) != 999 || len(after.Content.Categories) != 1 {
+		t.Fatal("partial import persisted")
+	}
+}

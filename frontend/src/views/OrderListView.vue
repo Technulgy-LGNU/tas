@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { currentUser } from '@/lib/auth'
 import AppIcon from '@/components/AppIcon.vue'
+import OrderImportDialog from '@/components/orders/OrderImportDialog.vue'
 import OrderPartDialog from '@/components/orders/OrderPartDialog.vue'
 import {
   canViewOrders,
@@ -35,6 +36,7 @@ const filter = ref(''),
   groupBy = ref('category'),
   tab = ref('parts'),
   showHistory = ref(false)
+const importing = ref(false)
 const dialog = ref<InstanceType<typeof OrderPartDialog>>(),
   mode = ref('add_part'),
   target = ref('')
@@ -99,6 +101,7 @@ async function load() {
   loading.value = true
   error.value = ''
   notice.value = ''
+  importing.value = false
   list.value = null
   dialog.value?.close()
   if (!canViewOrders.value) {
@@ -141,6 +144,23 @@ async function perform(command: OrderAction): Promise<boolean> {
   } finally {
     busy.value = false
   }
+}
+function openImport() {
+  error.value = ''
+  importing.value = true
+}
+async function importParts(command: OrderAction) {
+  const before = list.value
+  if (!(await perform(command)) || !list.value || list.value.id !== before?.id) return
+  importing.value = false
+  filter.value = ''
+  categoryFilter.value = 'all'
+  const lines = list.value.content.parts.length - before.content.parts.length
+  const categories = list.value.content.categories.length - before.content.categories.length
+  const added = []
+  if (lines) added.push(`${lines} part ${lines === 1 ? 'line' : 'lines'}`)
+  if (categories) added.push(`${categories} new ${categories === 1 ? 'category' : 'categories'}`)
+  notice.value = `Imported ${added.join(' and ')}.`
 }
 function openPart(action: string, part?: OrderPart | PartRequest) {
   mode.value = action
@@ -240,7 +260,7 @@ watch(
     <RouterLink class="order-back" to="/orders">← Order lists</RouterLink>
     <p v-if="!canViewOrders" class="info-panel">An order role is needed to view this section.</p>
     <p v-if="loading" class="hint" role="status">Loading order list…</p>
-    <p v-if="error" class="form-error" role="alert">
+    <p v-if="error && !importing" class="form-error" role="alert">
       {{ error }}
       <button class="button secondary" :disabled="busy" @click="load">Refresh list</button>
     </p>
@@ -285,7 +305,7 @@ watch(
       <div class="order-stats">
         <div>
           <span>List total</span><strong>{{ money(total) }}</strong
-          ><small>{{ list.content.parts.length }} part lines · EUR</small>
+          ><small>{{ list.content.parts.length }} part {{ list.content.parts.length === 1 ? 'line' : 'lines' }} · EUR</small>
         </div>
         <div>
           <span>{{ list.status === 'closed' ? 'Still to order' : 'Pending requests' }}</span
@@ -352,6 +372,13 @@ watch(
             @click="openPart('request_part')"
           >
             Request part</button
+          ><button
+            v-if="canEdit"
+            class="button secondary"
+            :disabled="busy"
+            @click="openImport"
+          >
+            Import parts</button
           ><button
             v-if="canEdit"
             class="button primary"
@@ -549,6 +576,16 @@ watch(
         </p></template
       >
     </template>
+    <OrderImportDialog
+      v-if="importing && list"
+      :destination="list"
+      :busy="busy"
+      :error="error"
+      @save="importParts"
+      @close="importing = false"
+      @reset-error="error = ''"
+      @refresh="load"
+    />
     <OrderPartDialog
       ref="dialog"
       :title="title"

@@ -13,6 +13,7 @@ Create and assign the `order_admin` and `order_request` application roles in Fus
 | View requests | Own only | All | All |
 | Edit/withdraw own pending requests | Yes | Yes | Yes |
 | Add/edit/remove parts in an open list | No | Yes | Yes |
+| Import parts into an open list | No | Existing categories or uncategorized | Yes |
 | Review, adjust and accept/reject pending requests | No | Yes | Yes |
 | Create, rename, delete, close or reopen lists | No | No | Yes |
 | Manage list categories and standard parts | No | No | Yes |
@@ -29,6 +30,15 @@ Permissions are enforced by the API as well as the interface. Users without one 
 5. Editing an ordered part clears its checkmark. Reopening preserves existing checkmarks and allows new requests and editor changes again. Categories still used by parts or pending requests cannot be deleted.
 
 Standard parts are shared templates managed by order admins/admins. Changing or deleting a template leaves previously copied order parts unchanged. There is no Excel import in this version.
+
+## Import from another order list
+
+Open the destination list and click **Import parts** beside **Add part**. Choose another open or closed list, then select **Whole list**, one category, or **Uncategorized**. Review the number of part lines, their combined price and any new categories before confirming.
+
+- Each import appends independent copies with the original quantities, prices, shops and links. Repeating an import adds more lines, even for identical parts. Existing lines and the source list stay unchanged.
+- Categories match by name, ignoring case. Order admins and admins can create missing categories during import, including empty ones. Editors can import into open lists when all selected categories already exist. Only order admins and admins can import into closed lists.
+- Approved parts are included. Copies start unordered and are attributed to the person importing them. Requests, review history and order marks stay with the source.
+- If either list changed since the preview or the import would exceed a list limit, nothing is added. Refresh and review the selection again.
 
 ## Storage and deployment
 
@@ -81,6 +91,7 @@ Actions and additional fields:
 - `add_part`, `request_part`: `part`; `edit_part`, `edit_request`: `targetId`, `part`.
 - `delete_part`, `withdraw_request`: `targetId`.
 - `accept_request`: `targetId`, complete approved `part`, optional `note`; `reject_request`: `targetId`, optional `note`.
+- `import_parts` requires `sourceListId` and `sourceVersion` from the source list. Omit `sourceCategoryId` for the whole list, pass a source category ID for one category, or pass `""` for uncategorized parts only. The destination `version` increments once for the entire import.
 - `set_ordered`: `targetId`, `ordered` boolean; available on closed lists only.
 
 Every action requires the current list `version`. Standard-part fields match the example's `part` except categories are specific to lists and are ignored for templates. Actor IDs, review status, ordering timestamps, and currency are set by the server.

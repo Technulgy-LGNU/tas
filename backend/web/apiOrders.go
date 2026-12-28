@@ -230,13 +230,16 @@ func (a *API) deleteOrderList(c fiber.Ctx) error {
 }
 
 type orderCommand struct {
-	Version  int                      `json:"version"`
-	Action   string                   `json:"action"`
-	TargetID string                   `json:"targetId"`
-	Name     string                   `json:"name"`
-	Part     database.OrderPartFields `json:"part"`
-	Note     string                   `json:"note"`
-	Ordered  bool                     `json:"ordered"`
+	SourceListID     string                   `json:"sourceListId"`
+	SourceVersion    int                      `json:"sourceVersion"`
+	SourceCategoryID *string                  `json:"sourceCategoryId,omitempty"` // Omitted for the whole list, empty for uncategorized parts.
+	Version          int                      `json:"version"`
+	Action           string                   `json:"action"`
+	TargetID         string                   `json:"targetId"`
+	Name             string                   `json:"name"`
+	Part             database.OrderPartFields `json:"part"`
+	Note             string                   `json:"note"`
+	Ordered          bool                     `json:"ordered"`
 }
 
 func applyOrderCommand(l *database.OrderList, u User, cmd orderCommand) error {
@@ -448,6 +451,72 @@ func applyOrderCommand(l *database.OrderList, u User, cmd orderCommand) error {
 	}
 	return nil
 }
+
+// Read one versioned snapshot without locking the source. Only the destination
+// changes, so simultaneous imports in opposite directions cannot deadlock.
+func importOrderParts(tx *gorm.DB, dst *database.OrderList, u User, cmd orderCommand) error {
+	if !orderEditor(u) || (dst.Status == "closed" && !orderManager(u)) {
+		return fiber.ErrForbidden
+	}
+	id, err := uuid.Parse(cmd.SourceListID)
+	if err != nil || id.String() == dst.ID {
+		return fiber.NewError(400, "Choose another order list to import from.")
+	}
+	var src database.OrderList
+	if err := tx.First(&src, "id = ?", id.String()).Error; err != nil {
+		return err
+	}
+	if src.Version != cmd.SourceVersion {
+		return fiber.NewError(409, "The source list changed. Select it again to review the latest parts.")
+	}
+
+	// Reuse the normal add commands for permissions, limits and fresh metadata.
+	selected := cmd.SourceCategoryID
+	categoryIDs := map[string]string{"": ""}
+	beforeCategories, beforeParts := len(dst.Content.Categories), len(dst.Content.Parts)
+	for _, category := range src.Content.Categories {
+		if selected != nil && category.ID != *selected {
+			continue
+		}
+		i := slices.IndexFunc(dst.Content.Categories, func(c database.OrderCategory) bool {
+			return strings.EqualFold(c.Name, category.Name)
+		})
+		if i < 0 {
+			if !orderManager(u) {
+				return fiber.NewError(403, "An order admin must create missing categories before you can import these parts.")
+			}
+			i = len(dst.Content.Categories)
+			if err := applyOrderCommand(dst, u, orderCommand{Action: "add_category", Name: category.Name}); err != nil {
+				return err
+			}
+		}
+		categoryIDs[category.ID] = dst.Content.Categories[i].ID
+	}
+	if selected != nil {
+		if _, ok := categoryIDs[*selected]; !ok {
+			return fiber.NewError(400, "Choose a category from the source list.")
+		}
+	}
+	for _, part := range src.Content.Parts {
+		if selected != nil && part.CategoryID != *selected {
+			continue
+		}
+		fields := part.OrderPartFields
+		var ok bool
+		fields.CategoryID, ok = categoryIDs[part.CategoryID]
+		if !ok {
+			return fiber.NewError(400, "A source part has an unknown category.")
+		}
+		if err := applyOrderCommand(dst, u, orderCommand{Action: "add_part", Part: fields}); err != nil {
+			return err
+		}
+	}
+	if len(dst.Content.Parts) == beforeParts && len(dst.Content.Categories) == beforeCategories {
+		return fiber.NewError(400, "There are no parts or new categories to import.")
+	}
+	return nil
+}
+
 func (a *API) orderAction(c fiber.Ctx) error {
 	var cmd orderCommand
 	if err := orderBody(c, &cmd); err != nil {
@@ -455,7 +524,12 @@ func (a *API) orderAction(c fiber.Ctx) error {
 	}
 	var result database.OrderList
 	err := a.changeOrder(c, cmd.Version, func(tx *gorm.DB, l *database.OrderList) error {
-		if err := applyOrderCommand(l, c.Locals("user").(User), cmd); err != nil {
+		user := c.Locals("user").(User)
+		if cmd.Action == "import_parts" {
+			if err := importOrderParts(tx, l, user, cmd); err != nil {
+				return err
+			}
+		} else if err := applyOrderCommand(l, user, cmd); err != nil {
 			return err
 		}
 		l.Version++

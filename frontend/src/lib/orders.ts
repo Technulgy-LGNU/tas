@@ -79,6 +79,9 @@ export interface OrderStats {
   currency: string
 }
 export interface OrderAction {
+  sourceListId?: string
+  sourceVersion?: number
+  sourceCategoryId?: string
   action: string
   targetId?: string
   name?: string
